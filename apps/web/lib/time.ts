@@ -33,7 +33,22 @@ export function formatRelativeTime(date: string, nowMs: number): string {
 
   if (Number.isNaN(parsed)) return 'unknown'
 
-  const ageSeconds = Math.max(0, Math.floor((nowMs - parsed) / 1000))
+  const diffSeconds = Math.floor((nowMs - parsed) / 1000)
+
+  if (diffSeconds < 0) {
+    const aheadSeconds = Math.ceil((parsed - nowMs) / 1000)
+    if (aheadSeconds < 60) return `in ${aheadSeconds}s`
+
+    const aheadMinutes = Math.floor(aheadSeconds / 60)
+    if (aheadMinutes < 60) return `in ${aheadMinutes}m`
+
+    const aheadHours = Math.floor(aheadMinutes / 60)
+    if (aheadHours < 24) return `in ${aheadHours}h`
+
+    return `in ${Math.floor(aheadHours / 24)}d`
+  }
+
+  const ageSeconds = diffSeconds
 
   if (ageSeconds < 60) return `${ageSeconds}s ago`
 

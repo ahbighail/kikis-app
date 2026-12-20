@@ -4355,6 +4355,133 @@ mod tests {
             "the new asset must count against the caps"
         );
     }
+
+    /// Test 53 (#428): rotating the authorized token via `set_token` preserves
+    /// existing daily, per-payee, and lifetime spend counters without
+    /// resetting or rewriting them; subsequent spends on the new token
+    /// accumulate on top of the carried-over stroop totals.
+    #[test]
+    fn test_set_token_preserves_spend_counters() {
+        let env = Env::default();
+        let (client, agent_sk, vault_id, provider_a) = setup(&env);
+        let old_token = client.token();
+
+        let p1 = BytesN::<32>::random(&env);
+        let s1 = sign_payload(&env, &agent_sk, &p1);
+        let c1 = Vec::from_array(&env, [transfer_context_on(&env, &old_token, &provider_a, 100_000)]);
+        assert!(
+            env.try_invoke_contract_check_auth::<Error>(&vault_id, &p1, s1.into_val(&env), &c1)
+                .is_ok()
+        );
+
+        let daily_before = client.get_daily_spend();
+        let lifetime_before = client.get_lifetime_spend();
+        let remaining_before = client.get_remaining_allowance();
+        assert_eq!(daily_before, 100_000);
+        assert_eq!(lifetime_before, 100_000);
+        assert_eq!(remaining_before, 4_900_000);
+
+        let new_token = Address::generate(&env);
+        env.mock_all_auths();
+        client.set_token(&new_token);
+
+        assert_eq!(client.get_daily_spend(), daily_before);
+        assert_eq!(client.get_lifetime_spend(), lifetime_before);
+        assert_eq!(client.get_remaining_allowance(), remaining_before);
+
+        let p2 = BytesN::<32>::random(&env);
+        let s2 = sign_payload(&env, &agent_sk, &p2);
+        let c2 = Vec::from_array(&env, [transfer_context_on(&env, &new_token, &provider_a, 50_000)]);
+        assert!(
+            env.try_invoke_contract_check_auth::<Error>(&vault_id, &p2, s2.into_val(&env), &c2)
+                .is_ok()
+        );
+
+        assert_eq!(client.get_daily_spend(), 150_000);
+        assert_eq!(client.get_lifetime_spend(), 150_000);
+        assert_eq!(client.get_remaining_allowance(), 4_850_000);
+        assert_eq!(
+            read_spend_counters(&env, &vault_id, &provider_a),
+            (150_000, 150_000, 150_000)
+        );
+    }
+
+    /// Test 54 (#429): repeated `freeze` and `unfreeze` calls each write state
+    /// and emit an administrative event on every invocation.
+    #[test]
+    fn test_repeated_freeze_and_unfreeze_emit_events() {
+        use soroban_sdk::testutils::Events;
+
+        let env = Env::default();
+        let (client, _, _, _) = setup(&env);
+        env.mock_all_auths();
+
+        for _ in 0..2 {
+            client.freeze();
+            let events = env.events().all();
+            assert_eq!(events.len(), 1);
+            let (_, topics, _) = events.last().unwrap();
+            assert_eq!(
+                Symbol::from_val(&env, &topics.get(0).unwrap()),
+                Symbol::new(&env, EVT_VAULT_FROZEN)
+            );
+            assert!(client.is_frozen());
+        }
+
+        for _ in 0..2 {
+            client.unfreeze();
+            let events = env.events().all();
+            assert_eq!(events.len(), 1);
+            let (_, topics, _) = events.last().unwrap();
+            assert_eq!(
+                Symbol::from_val(&env, &topics.get(0).unwrap()),
+                Symbol::new(&env, EVT_VAULT_UNFROZEN)
+            );
+            assert!(!client.is_frozen());
+        }
+    }
+
+    /// Test 55 (#430): view behavior on an uninitialized contract: `agent_pubkey`,
+    /// `token`, and `admin` panic with `Error::NotInitialized`, while cap,
+    /// spend, allowlist, expiry, pending-state, and freeze views return defaults.
+    #[test]
+    fn test_views_on_uninitialized_contract() {
+        let env = Env::default();
+        let (client, _, vault_id, _) = setup(&env);
+
+        env.as_contract(&vault_id, || {
+            let storage = env.storage().instance();
+            storage.remove(&ADMIN_KEY);
+            storage.remove(&AGENT_KEY);
+            storage.remove(&TOKEN_KEY);
+            storage.remove(&CAP_KEY);
+            storage.remove(&LIST_KEY);
+            storage.remove(&EXPIRY_KEY);
+            storage.remove(&LIFETIME_CAP_KEY);
+            storage.remove(&FROZEN_KEY);
+            storage.remove(&LIFETIME_SPEND_KEY);
+            storage.remove(&PENDING_ADMIN_KEY);
+            storage.remove(&PENDING_UPGRADE_KEY);
+        });
+
+        let not_init = Ok(soroban_sdk::Error::from_contract_error(
+            Error::NotInitialized as u32,
+        ));
+        assert_eq!(client.try_agent_pubkey().unwrap_err(), not_init);
+        assert_eq!(client.try_token().unwrap_err(), not_init);
+        assert_eq!(client.try_admin().unwrap_err(), not_init);
+
+        assert_eq!(client.get_lifetime_spend(), 0);
+        assert_eq!(client.get_daily_spend(), 0);
+        assert_eq!(client.get_remaining_allowance(), i128::MAX);
+        assert_eq!(client.daily_cap(), 0);
+        assert_eq!(client.lifetime_cap(), 0);
+        assert!(client.allowlist().is_empty());
+        assert_eq!(client.expiry_ledger(), 0);
+        assert!(client.pending_admin().is_none());
+        assert!(client.pending_upgrade().is_none());
+        assert!(!client.is_frozen());
+    }
 }
 
 // ---------------------------------------------------------------------------

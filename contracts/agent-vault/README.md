@@ -33,12 +33,50 @@ Daily and lifetime caps use **different** zero-value conventions. Operator tooli
 
 A stored daily cap of `0` is **not** an "unlimited" sentinel. `get_remaining_allowance` returns `0` in that case, and `record_spend` rejects any positive amount. To express "no daily cap", leave the daily cap unset (or set it to `i128::MAX`).
 
+### Token rotation and spend counter continuity
+
+`set_token(new_token)` updates `TOKEN_KEY` and emits a `token_updated` event, **without** resetting, scaling, or rewriting any existing spend counters:
+
+- `get_daily_spend()` (current day bucket `(SPEND_PREFIX, day_bucket)`),
+- per-payee daily spend (`(PAYEE_SPEND_PREFIX, day_bucket, payee)`), and
+- `get_lifetime_spend()` (`LIFETIME_SPEND_KEY`).
+
+After rotating the authorized token, operators must interpret prior counter values as **carried-over raw stroop totals**:
+
+1. `get_daily_spend()`, `get_lifetime_spend()`, and `get_remaining_allowance()` immediately retain their pre-rotation stroop values.
+2. Subsequent transfers on `new_token` accumulate on top of those carried-over counters against the existing `daily_cap()`, `lifetime_cap()`, and per-payee sub-caps.
+3. If the new token has a different unit value or decimal scale, adjust `set_daily_cap`, `set_lifetime_cap`, and `add_to_allowlist` before resuming traffic (or wait for the next 17,280-ledger day bucket for daily counters to roll over). Note that `lifetime_spend` is monotonic and never resets.
+
 ## Views
+
+### Initialization requirements
+
+View methods do not all behave identically when called on an uninitialized contract (missing instance storage keys):
+
+- **Require initialized state** (panic with `Error::NotInitialized`):
+  - `agent_pubkey()` — requires `AGENT_KEY`
+  - `token()` — requires `TOKEN_KEY`
+  - `admin()` — requires `ADMIN_KEY`
+- **Default missing state** (return zero/empty/sentinel values without raising `Error::NotInitialized`):
+  - `get_lifetime_spend()` → `0`
+  - `get_daily_spend()` → `0`
+  - `get_remaining_allowance()` → `i128::MAX` (`CAP_KEY` defaults to `i128::MAX` and `day_spend` defaults to `0`)
+  - `daily_cap()` → `0`
+  - `lifetime_cap()` → `0`
+  - `allowlist()` → empty `Map`
+  - `expiry_ledger()` → `0`
+  - `pending_admin()` → `None`
+  - `pending_upgrade()` → `None`
+  - `is_frozen()` → `false`
+  - `upgrade_timelock_ledgers()` / `upgrade_grace_ledgers()` → constant ledger counts (`17_280`)
+
+### View descriptions
 
 - `get_remaining_allowance()` — USDC still available under the global daily cap for the current day bucket, computed as `max(0, daily_cap - daily_spend)`. A stored daily cap of `0` yields `0` available allowance. Call `daily_cap()` directly to distinguish "no cap configured" from "cap exhausted".
 - `daily_cap()` — the stored daily cap value.
 - `lifetime_cap()` — the stored lifetime cap value.
 - `get_daily_spend()` — total spend recorded in the current day bucket.
+- `get_lifetime_spend()` — cumulative lifetime spend recorded by the vault.
 
 ## Building and testing
 
