@@ -31,7 +31,20 @@ import { KikisAppClient, FileSpendStore, KikisAppPolicyRejectedError } from '@ki
 
 // ── Config ────────────────────────────────────────────────────────────────────
 
-const STELLAR_NETWORK = (process.env['STELLAR_NETWORK'] ?? 'testnet') as 'testnet' | 'mainnet'
+const SUPPORTED_NETWORKS = ['testnet', 'mainnet'] as const
+type SupportedNetwork = (typeof SUPPORTED_NETWORKS)[number]
+
+function resolveNetwork(raw: string | undefined): SupportedNetwork {
+  const value = raw ?? 'testnet'
+  if (!(SUPPORTED_NETWORKS as readonly string[]).includes(value)) {
+    throw new Error(
+      `Invalid STELLAR_NETWORK "${value}". Supported networks: ${SUPPORTED_NETWORKS.join(', ')}.`,
+    )
+  }
+  return value as SupportedNetwork
+}
+
+const STELLAR_NETWORK = resolveNetwork(process.env['STELLAR_NETWORK'])
 const AGENT_SECRET = process.env['AGENT_SECRET'] ?? ''
 const PROVIDER_A_URL = (process.env['PROVIDER_A_URL'] ?? 'http://localhost:3001').replace(/\/$/, '')
 const PROVIDER_B_URL = (process.env['PROVIDER_B_URL'] ?? 'http://localhost:3002').replace(/\/$/, '')
@@ -147,6 +160,40 @@ async function closeAllSessions(
       }
     }),
   )
+}
+
+// ── Balance diagnostic bound ──────────────────────────────────────────────────
+
+/**
+ * Upper bound (ms) for the optional startup balance diagnostic. Mirrors the
+ * local deadline applied around `horizonServer.loadAccount` in
+ * `agent/src/index.ts` so a stalled Horizon lookup falls through to the
+ * warning path instead of blocking demo work.
+ */
+const BALANCE_DIAGNOSTIC_TIMEOUT_MS = 5_000
+
+/**
+ * Runs the optional balance diagnostic with a local deadline. A nonresolving
+ * `loadAccount` mock must resolve to `null` (warning path) within the bound.
+ */
+async function loadBalanceDiagnostic(
+  loadAccount: (address: string) => Promise<unknown>,
+  address: string,
+  timeoutMs = BALANCE_DIAGNOSTIC_TIMEOUT_MS,
+): Promise<unknown | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      loadAccount(address),
+      new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), timeoutMs)
+      }),
+    ])
+  } catch {
+    return null
+  } finally {
+    if (timer) clearTimeout(timer)
+  }
 }
 
 // ── Test Suite ────────────────────────────────────────────────────────────────
@@ -267,12 +314,7 @@ async function runTests(): Promise<void> {
       }
       log(
         'mpp-session',
-        'SKIP: Provider B unavailable (connection refused). Ensure Provider B is running.',
-      )
-      return
-    }
-    throw err
-  }
+     
 
   assert(session, 'session handle should exist')
   assert(session.channelId, 'session should have channelId')
