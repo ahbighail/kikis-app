@@ -24,7 +24,12 @@ CREATE INDEX IF NOT EXISTS idx_tx_log_agent_address
 -- ─── 2. Sessions Performance Indexes ──────────────────────────
 
 -- Optimizes public_dashboard_stats lateral subquery:
--- SELECT settlement_tx_hash, updated_at FROM sessions WHERE status = 'closed' AND settlement_tx_hash IS NOT NULL ORDER BY updated_at DESC LIMIT 1
+-- SELECT settlement_tx_hash, updated_at FROM sessions WHERE status = 'closed' AND settlement_tx_hash IS NOT NULL AND network = $1 ORDER BY updated_at DESC LIMIT 1
+-- Query-plan check (supabase/tests/008_settlement_lookup_plan.test.sql):
+-- PostgreSQL uses an Index Scan on idx_sessions_status_updated in updated_at DESC
+-- order and applies `Filter: ((settlement_tx_hash IS NOT NULL) AND (network = ...))`
+-- post-index because `network` is not part of the index key; skewed networks
+-- discard non-matching rows during the scan until the first match is found.
 CREATE INDEX IF NOT EXISTS idx_sessions_status_updated
   ON sessions (status, updated_at DESC)
   WHERE status = 'closed';

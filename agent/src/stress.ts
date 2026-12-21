@@ -28,7 +28,7 @@ import path from 'node:path'
 import { format } from 'node:util'
 import { fileURLToPath } from 'node:url'
 import { Keypair } from '@stellar/stellar-sdk'
-import { KikisAppClient } from '@kikis-app/kikis-app'
+import type { KikisAppClient } from '@kikis-app/kikis-app'
 import { sanitizeSecrets } from './sanitize-secrets.js'
 
 // ── Paths ────────────────────────────────────────────────────────────────────
@@ -152,7 +152,70 @@ async function get(url: string): Promise<{ status: number; ms: number }> {
   }
 }
 
-async function getHealth(baseUrl: string): Promise<{ status: number; network?: string }> {
+export interface HealthStatus {
+  status: number
+  network?: string
+}
+
+export interface StressClient {
+  pay: KikisAppClient['pay']
+  openSession: KikisAppClient['openSession']
+}
+
+export interface StressRunnerDeps {
+  walletNetwork: 'testnet' | 'mainnet'
+  agentSecret: string
+  commitmentSecret: string
+  providerAUrl: string
+  providerBUrl: string
+  concurrentAgents: number
+  paymentsPerSession: number
+  getHealth: (baseUrl: string) => Promise<HealthStatus>
+  probe: (providerAUrl: string, providerBUrl: string) => Promise<Sample[]>
+  createClient: (opts: {
+    wallet: Keypair
+    network: 'testnet' | 'mainnet'
+    commitmentSecret?: string
+  }) => StressClient | Promise<StressClient>
+  log: (...values: unknown[]) => void
+  logError: (...values: unknown[]) => void
+  writeOutputs: boolean
+  exitOnFailure: boolean
+}
+
+/**
+ * Compare provider health network reports against the configured wallet
+ * network and each other, returning human-readable warnings for any mismatch.
+ */
+export function detectNetworkDiscrepancies(
+  walletNetwork: 'testnet' | 'mainnet',
+  healthA: HealthStatus,
+  healthB: HealthStatus,
+): string[] {
+  const warnings: string[] = []
+  if (healthA.network && healthA.network !== walletNetwork) {
+    warnings.push(
+      `Warning: Provider A reported network "${healthA.network}", which disagrees with wallet network "${walletNetwork}".`,
+    )
+  }
+  if (healthB.network && healthB.network !== walletNetwork) {
+    warnings.push(
+      `Warning: Provider B reported network "${healthB.network}", which disagrees with wallet network "${walletNetwork}".`,
+    )
+  }
+  if (
+    healthA.network &&
+    healthB.network &&
+    healthA.network !== healthB.network
+  ) {
+    warnings.push(
+      `Warning: Provider A network ("${healthA.network}") disagrees with Provider B network ("${healthB.network}").`,
+    )
+  }
+  return warnings
+}
+
+async function getHealth(baseUrl: string): Promise<HealthStatus> {
   try {
     const r = await fetch(`${baseUrl}/health`, { signal: AbortSignal.timeout(15_000) })
     if (!r.ok) return { status: r.status }
@@ -166,22 +229,25 @@ async function getHealth(baseUrl: string): Promise<{ status: number; network?: s
 }
 
 // ── Probe mode ───────────────────────────────────────────────────────────────
-async function probeAgent(): Promise<Sample[]> {
+async function probeAgent(
+  providerAUrl = PROVIDER_A_URL,
+  providerBUrl = PROVIDER_B_URL,
+): Promise<Sample[]> {
   const out: Sample[] = []
 
   {
-    const r = await get(`${PROVIDER_B_URL}/.well-known/kikis-app.json`)
+    const r = await get(`${providerBUrl}/.well-known/kikis-app.json`)
     out.push(sample('manifest-get', r.ms, r.status === 200, r.status === 200 ? undefined : `HTTP ${r.status}`))
   }
 
   {
     // The paid route must answer an unpaid request with exactly 402.
-    const r = await get(`${PROVIDER_B_URL}/stream/orderbook`)
+    const r = await get(`${providerBUrl}/stream/orderbook`)
     out.push(sample('stream-unpaid', r.ms, r.status === 402, r.status === 402 ? undefined : `HTTP ${r.status}`))
   }
 
   {
-    const r = await get(`${PROVIDER_A_URL}/price`)
+    const r = await get(`${providerAUrl}/price`)
     out.push(sample('price-unpaid', r.ms, r.status === 402, r.status === 402 ? undefined : `HTTP ${r.status}`))
   }
 
@@ -190,7 +256,7 @@ async function probeAgent(): Promise<Sample[]> {
 
 // ── Paid mode ────────────────────────────────────────────────────────────────
 async function paidCall(
-  client: KikisAppClient,
+  client: StressClient,
   url: string,
   forceMode: ForceMode,
   phase: Phase,
@@ -205,27 +271,35 @@ async function paidCall(
   }
 }
 
-async function runPaid(client: KikisAppClient): Promise<Sample[]> {
+async function runPaid(
+  client: StressClient,
+  providerAUrl = PROVIDER_A_URL,
+  paymentsPerSession = PAYMENTS_PER_SESSION,
+): Promise<Sample[]> {
   const out: Sample[] = []
-  for (let i = 0; i < PAYMENTS_PER_SESSION; i++) {
-    out.push(await paidCall(client, `${PROVIDER_A_URL}/price`, 'x402', 'x402-paid'))
+  for (let i = 0; i < paymentsPerSession; i++) {
+    out.push(await paidCall(client, `${providerAUrl}/price`, 'x402', 'x402-paid'))
   }
-  for (let i = 0; i < PAYMENTS_PER_SESSION; i++) {
-    out.push(await paidCall(client, `${PROVIDER_A_URL}/price`, 'mpp-charge', 'mpp-charge-paid'))
+  for (let i = 0; i < paymentsPerSession; i++) {
+    out.push(await paidCall(client, `${providerAUrl}/price`, 'mpp-charge', 'mpp-charge-paid'))
   }
   return out
 }
 
 // ── Session mode ─────────────────────────────────────────────────────────────
-async function runSession(client: KikisAppClient): Promise<Sample[]> {
+async function runSession(
+  client: StressClient,
+  providerBUrl = PROVIDER_B_URL,
+  paymentsPerSession = PAYMENTS_PER_SESSION,
+): Promise<Sample[]> {
   const out: Sample[] = []
 
-  type Session = Awaited<ReturnType<KikisAppClient['openSession']>>
+  type Session = Awaited<ReturnType<StressClient['openSession']>>
   let session: Session | undefined
 
   const tOpen = t()
   try {
-    session = await client.openSession(`${PROVIDER_B_URL}/stream/orderbook`)
+    session = await client.openSession(`${providerBUrl}/stream/orderbook`)
     out.push(sample('session-open', t() - tOpen, true))
   } catch (err) {
     out.push(sample('session-open', t() - tOpen, false, errorName(err)))

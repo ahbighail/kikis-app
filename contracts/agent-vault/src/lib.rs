@@ -55,6 +55,7 @@ const EVT_CAP_UPDATED: &str = "cap_updated";
 const EVT_TOKEN_UPDATED: &str = "token_updated";
 const EVT_ALLOWLIST_UPDATED: &str = "allowlist_updated";
 const EVT_ADMIN_TRANSFER_REQUESTED: &str = "admin_transfer_requested";
+const EVT_ADMIN_TRANSFER_CANCELLED: &str = "admin_transfer_cancelled";
 const EVT_ADMIN_CHANGED: &str = "admin_changed";
 const EVT_VAULT_FROZEN: &str = "vault_frozen";
 const EVT_VAULT_UNFROZEN: &str = "vault_unfrozen";
@@ -452,6 +453,33 @@ impl AgentVault {
         storage.remove(&PENDING_ADMIN_KEY);
         env.events().publish(
             (Symbol::new(&env, EVT_ADMIN_CHANGED), old_admin, pending_admin),
+            (),
+        );
+    }
+
+    /// Cancel a pending transfer of admin rights. Admin only.
+    ///
+    /// Clears the pending admin and emits `admin_transfer_cancelled` with
+    /// `(admin, pending_admin)`. Operators can confirm the pending transfer
+    /// ended by observing the `admin_transfer_cancelled` event and verifying
+    /// `pending_admin()` returns `None`.
+    pub fn cancel_admin_transfer(env: Env) {
+        let storage = env.storage().instance();
+        let admin: Address = storage
+            .get(&ADMIN_KEY)
+            .unwrap_or_else(|| panic_with_error!(&env, Error::NotInitialized));
+        admin.require_auth();
+        bump_instance(&env);
+        let pending_admin: Address = storage
+            .get(&PENDING_ADMIN_KEY)
+            .unwrap_or_else(|| panic_with_error!(&env, Error::NoPendingAdmin));
+        storage.remove(&PENDING_ADMIN_KEY);
+        env.events().publish(
+            (
+                Symbol::new(&env, EVT_ADMIN_TRANSFER_CANCELLED),
+                admin,
+                pending_admin,
+            ),
             (),
         );
     }
@@ -2539,6 +2567,184 @@ mod tests {
             },
         }]);
         client.accept_admin();
+    }
+
+    /// Test 24: cancel_admin_transfer clears pending admin, emits event, blocks
+    /// acceptance by the cancelled candidate, and allows a subsequent transfer.
+    #[test]
+    fn test_cancel_admin_transfer_and_subsequent_transfer() {
+        use soroban_sdk::testutils::Events;
+
+        let env = Env::default();
+        let admin = Address::generate(&env);
+        let (_, agent_pk) = gen_keypair(&env);
+        let allowlist = soroban_sdk::Map::<Address, i128>::new(&env);
+        let vault_id = env.register(
+            AgentVault,
+            (
+                admin.clone(),
+                agent_pk,
+                5_000_000_i128,
+                allowlist,
+                10_000_u32,
+                0_i128,
+                authorized_token(&env),
+            ),
+        );
+        let client = AgentVaultClient::new(&env, &vault_id);
+
+        let first_candidate = Address::generate(&env);
+        let second_candidate = Address::generate(&env);
+
+        // 1. Initiate transfer
+        env.mock_auths(&[soroban_sdk::testutils::MockAuth {
+            address: &admin,
+            invoke: &soroban_sdk::testutils::MockAuthInvoke {
+                contract: &vault_id,
+                fn_name: "transfer_admin",
+                args: (&first_candidate,).into_val(&env),
+                sub_invokes: &[],
+            },
+        }]);
+        client.transfer_admin(&first_candidate);
+        assert_eq!(client.pending_admin(), Some(first_candidate.clone()));
+
+        // 2. Cancel transfer as admin
+        env.mock_auths(&[soroban_sdk::testutils::MockAuth {
+            address: &admin,
+            invoke: &soroban_sdk::testutils::MockAuthInvoke {
+                contract: &vault_id,
+                fn_name: "cancel_admin_transfer",
+                args: ().into_val(&env),
+                sub_invokes: &[],
+            },
+        }]);
+        client.cancel_admin_transfer();
+        let events = env.events().all();
+        let last_event = events.last().expect("expected admin_transfer_cancelled event");
+        assert_eq!(
+            last_event.1,
+            (
+                Symbol::new(&env, EVT_ADMIN_TRANSFER_CANCELLED),
+                admin.clone(),
+                first_candidate.clone(),
+            )
+                .into_val(&env)
+        );
+
+        // Confirm pending_admin() is cleared
+        assert_eq!(client.pending_admin(), None);
+        assert_eq!(client.admin(), admin);
+
+        // Cancelled candidate can no longer accept
+        env.mock_all_auths();
+        let err = env
+            .try_invoke_contract::<(), Error>(
+                &vault_id,
+                &Symbol::new(&env, "accept_admin"),
+                Vec::new(&env),
+            )
+            .unwrap_err()
+            .unwrap();
+        assert_eq!(err, Error::NoPendingAdmin);
+
+        // 3. Subsequent transfer to a new candidate succeeds
+        env.mock_auths(&[soroban_sdk::testutils::MockAuth {
+            address: &admin,
+            invoke: &soroban_sdk::testutils::MockAuthInvoke {
+                contract: &vault_id,
+                fn_name: "transfer_admin",
+                args: (&second_candidate,).into_val(&env),
+                sub_invokes: &[],
+            },
+        }]);
+        client.transfer_admin(&second_candidate);
+        assert_eq!(client.pending_admin(), Some(second_candidate.clone()));
+
+        env.mock_auths(&[soroban_sdk::testutils::MockAuth {
+            address: &second_candidate,
+            invoke: &soroban_sdk::testutils::MockAuthInvoke {
+                contract: &vault_id,
+                fn_name: "accept_admin",
+                args: ().into_val(&env),
+                sub_invokes: &[],
+            },
+        }]);
+        client.accept_admin();
+        assert_eq!(client.admin(), second_candidate);
+        assert_eq!(client.pending_admin(), None);
+    }
+
+    /// Test 25: cancel_admin_transfer without a pending admin fails with NoPendingAdmin
+    #[test]
+    #[should_panic(expected = "Error(Contract, #8)")]
+    fn test_cancel_admin_transfer_no_pending_admin_fails() {
+        let env = Env::default();
+        let admin = Address::generate(&env);
+        let (_, agent_pk) = gen_keypair(&env);
+        let allowlist = soroban_sdk::Map::<Address, i128>::new(&env);
+        let vault_id = env.register(
+            AgentVault,
+            (
+                admin,
+                agent_pk,
+                5_000_000_i128,
+                allowlist,
+                10_000_u32,
+                0_i128,
+                authorized_token(&env),
+            ),
+        );
+        let client = AgentVaultClient::new(&env, &vault_id);
+
+        env.mock_all_auths();
+        client.cancel_admin_transfer();
+    }
+
+    /// Test 26: cancel_admin_transfer requires current admin auth (pending admin cannot cancel)
+    #[test]
+    #[should_panic]
+    fn test_cancel_admin_transfer_requires_admin_auth() {
+        let env = Env::default();
+        let admin = Address::generate(&env);
+        let (_, agent_pk) = gen_keypair(&env);
+        let allowlist = soroban_sdk::Map::<Address, i128>::new(&env);
+        let vault_id = env.register(
+            AgentVault,
+            (
+                admin.clone(),
+                agent_pk,
+                5_000_000_i128,
+                allowlist,
+                10_000_u32,
+                0_i128,
+                authorized_token(&env),
+            ),
+        );
+        let client = AgentVaultClient::new(&env, &vault_id);
+        let new_admin = Address::generate(&env);
+
+        env.mock_auths(&[soroban_sdk::testutils::MockAuth {
+            address: &admin,
+            invoke: &soroban_sdk::testutils::MockAuthInvoke {
+                contract: &vault_id,
+                fn_name: "transfer_admin",
+                args: (&new_admin,).into_val(&env),
+                sub_invokes: &[],
+            },
+        }]);
+        client.transfer_admin(&new_admin);
+
+        env.mock_auths(&[soroban_sdk::testutils::MockAuth {
+            address: &new_admin,
+            invoke: &soroban_sdk::testutils::MockAuthInvoke {
+                contract: &vault_id,
+                fn_name: "cancel_admin_transfer",
+                args: ().into_val(&env),
+                sub_invokes: &[],
+            },
+        }]);
+        client.cancel_admin_transfer();
     }
 
     /// Test 35: freeze blocks subsequent calls

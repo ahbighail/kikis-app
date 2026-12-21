@@ -166,7 +166,8 @@ New deployments enforce a fixed 17,280-ledger delay (approximately one day) from
 2. Call `propose_upgrade(new_wasm_hash)` with the vault admin. Record the `upgrade_proposed` event and verify `pending_upgrade` returns the expected hash and `ready_at_ledger`.
 3. Notify vault operators and governed payers, link the reviewed build, and allow the full ledger delay. Rescheduling replaces the target and restarts the delay.
 4. If the proposal is no longer approved, call `cancel_upgrade` before execution and verify `upgrade_cancelled` plus an empty `pending_upgrade`.
-5. At or after `ready_at_ledger`, call `execute_upgrade()` with the vault admin. Verify the system executable update and custom `upgraded` event contain the approved hash.
+5. Execute within the grace window: call `execute_upgrade()` with the vault admin at or after `ready_at_ledger` and no later than the **last executable ledger**:
+   `last_executable_ledger = ready_at_ledger + upgrade_grace_ledgers() - 1` (currently `ready_at_ledger + 17_280 - 1`, or `ready_at_ledger + 17_279`; e.g. if proposed at ledger `1_000`, `ready_at_ledger` is `18_280` and the last executable ledger is `35_559`). Verify the system executable update and custom `upgraded` event contain the approved hash. If the current ledger reaches `ready_at_ledger + upgrade_grace_ledgers()` (`35_560` in the example), `execute_upgrade()` fails with `UpgradeExpired` (`#19`) and clears `pending_upgrade`; re-run `propose_upgrade(new_wasm_hash)` to restart the timelock.
 6. Re-check `daily_cap`, `allowlist`, `agent_pubkey`, and `expiry_ledger`, then run a capped authorization smoke test before restoring traffic.
 
 The timelock provides notice for code replacement only. The same admin can still rotate keys and change policy settings; use hardware-backed custody, alerts, and tested operator procedures.
