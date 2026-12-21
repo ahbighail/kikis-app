@@ -78,9 +78,16 @@ function summarizeOrderbook(update: unknown): OrderbookSummary | null {
   const mid = (bestAsk + bestBid) / 2
   const crossed = bestAsk < bestBid
 
+  // Distinguish a provider-supplied feed timestamp from a locally synthesized
+  // observation time so readers can judge the feed's freshness.
+  const providerTimestamp = payload?.timestamp
+  const hasProviderTimestamp =
+    typeof providerTimestamp === 'string' && providerTimestamp.trim() !== ''
+
   return {
     pair: payload?.pair ?? 'unknown',
-    timestamp: payload?.timestamp ?? new Date().toISOString(),
+    timestamp: hasProviderTimestamp ? providerTimestamp : new Date().toISOString(),
+    timestampSource: hasProviderTimestamp ? 'provider' : 'local-observation',
     bestBid,
     bestAsk,
     spread,
@@ -90,9 +97,12 @@ function summarizeOrderbook(update: unknown): OrderbookSummary | null {
 }
 
 function printStats(index: number, stats: OrderbookSummary): void {
+  const timestampLabel =
+    stats.timestampSource === 'provider' ? stats.timestamp : `${stats.timestamp} (local observation)`
+
   const fields = [
     `#${String(index).padStart(3, '0')}`,
-    stats.timestamp,
+    timestampLabel,
     stats.pair,
     `bestBid=${stats.bestBid.toFixed(7)}`,
     `bestAsk=${stats.bestAsk.toFixed(7)}`,
@@ -165,24 +175,32 @@ async function main(): Promise<void> {
   console.log(`[session] open tx hash: ${session.openTxHash ?? 'n/a (pre-deployed channel)'}`)
   console.log(`[stream] consuming ${TARGET_UPDATES} orderbook updates\n`)
 
-  let count = 0
+  // Track paid stream items separately from usable quotes so malformed updates
+  // still count toward the stream bound without inflating the quote total.
+  let paidItems = 0
+  let usableQuotes = 0
 
   // Each iteration asks the SDK to send the next monotonic voucher, then yields
   // the provider's orderbook payload after the voucher is accepted.
   for await (const update of session.stream()) {
     const stats = summarizeOrderbook(update)
-    count += 1
+    paidItems += 1
 
     if (stats) {
-      printStats(count, stats)
+      usableQuotes += 1
+      printStats(usableQuotes, stats)
     } else {
-      console.log(`#${String(count).padStart(3, '0')} | skipped malformed orderbook update`)
+      console.log(`#${String(paidItems).padStart(3, '0')} | skipped malformed orderbook update`)
     }
 
-    if (count >= TARGET_UPDATES) break
+    if (paidItems >= TARGET_UPDATES) break
   }
 
-  await closeSession(`received ${count} updates`)
+  console.log(
+    `[stream] paid items: ${paidItems} | usable quotes: ${usableQuotes}`,
+  )
+
+  await closeSession(`received ${paidItems} paid items (${usableQuotes} usable quotes)`)
 }
 
 main().catch(async (error) => {
