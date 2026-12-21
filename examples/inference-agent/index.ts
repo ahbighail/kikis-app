@@ -54,11 +54,6 @@ const USDC_CONTRACT: string =
         ? 'CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA'
         : '')
 
-if (!USDC_CONTRACT) {
-    console.error('FATAL: USDC_ASSET_CONTRACT is required for mainnet')
-    process.exit(1)
-}
-
 // ---------------------------------------------------------------------------
 // Mock inference provider (Hono)
 // ---------------------------------------------------------------------------
@@ -149,6 +144,10 @@ async function main(): Promise<void> {
 
     try {
         if (START_MOCK) {
+            if (!USDC_CONTRACT) {
+                console.error('FATAL: USDC_ASSET_CONTRACT is required for mainnet when starting the mock provider')
+                process.exit(1)
+            }
             const app = buildMockServer()
             server = serve({ fetch: app.fetch, port: MOCK_PORT })
             console.log(`[mock-provider] listening on http://localhost:${MOCK_PORT}`)
