@@ -25,10 +25,13 @@ describe('formatRelativeTime', () => {
     expect(formatRelativeTime('2026-09-23T00:00:00.000Z', now)).toBe('3d ago')
   })
 
-  it('#given a future timestamp #when the age would be negative #then it clamps to zero seconds', () => {
+  it('#given a future timestamp #when parsed is ahead of now #then it formats future relative time distinctly', () => {
     const now = Date.parse('2026-09-26T00:00:00.000Z')
 
-    expect(formatRelativeTime('2026-09-26T00:00:05.000Z', now)).toBe('0s ago')
+    expect(formatRelativeTime('2026-09-26T00:00:05.000Z', now)).toBe('in 5s')
+    expect(formatRelativeTime('2026-09-26T00:01:00.000Z', now)).toBe('in 1m')
+    expect(formatRelativeTime('2026-09-26T00:00:00.000Z', now)).toBe('0s ago')
+    expect(formatRelativeTime('2026-09-25T23:59:00.000Z', now)).toBe('1m ago')
   })
 
   it('#given a malformed timestamp #when formatting #then it returns the fallback instead of throwing', () => {
