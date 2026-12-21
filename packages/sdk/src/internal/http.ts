@@ -21,6 +21,10 @@ export function prepareHttpRequestInit(
   const userHeaders = requestOptions?.headers ?? {}
   const headers: Record<string, string> = { ...userHeaders, ...extraHeaders }
 
+  if (method === 'GET' || method === 'HEAD') {
+    return { method, headers }
+  }
+
   let body: BodyInit | undefined
 
   if (requestOptions?.body !== undefined && requestOptions?.body !== null) {
@@ -30,7 +34,11 @@ export function prepareHttpRequestInit(
       // Node Buffers extend Uint8Array, so they take this branch too.
       body = requestOptions.body as unknown as BodyInit
     } else if (typeof requestOptions.body === 'object') {
-      body = JSON.stringify(requestOptions.body)
+      try {
+        body = JSON.stringify(requestOptions.body)
+      } catch (cause) {
+        throw new Error('Failed to serialize HTTP requestOptions.body as JSON', { cause })
+      }
       const hasContentType = Object.keys(headers).some(
         (h) => h.toLowerCase() === 'content-type',
       )
@@ -40,10 +48,6 @@ export function prepareHttpRequestInit(
     } else {
       body = String(requestOptions.body)
     }
-  }
-
-  if (method === 'GET' || method === 'HEAD') {
-    return { method, headers }
   }
 
   return { method, headers, ...(body !== undefined ? { body } : {}) }

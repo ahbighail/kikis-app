@@ -92,6 +92,67 @@ describe('signManifest', () => {
       manifestDigest(reordered).toString('hex'),
     )
   })
+
+  it('keeps digests invariant to object key order inside arrays while pinning array element order', () => {
+    const usdcAsset = {
+      asset: 'USDC',
+      asset_contract: 'CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA',
+      modes: ['x402', 'mpp-charge'] as KikisAppManifest['modes'],
+    }
+    const xlmAsset = {
+      asset: 'XLM',
+      asset_contract: 'CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC',
+      modes: ['mpp-charge'] as KikisAppManifest['modes'],
+    }
+
+    const original: KikisAppManifest = {
+      ...baseManifest,
+      modes: ['x402', 'mpp-charge'],
+      assets: [usdcAsset, xlmAsset],
+    }
+
+    const reorderedObjectKeys: KikisAppManifest = {
+      ...baseManifest,
+      modes: ['x402', 'mpp-charge'],
+      assets: [
+        {
+          modes: ['x402', 'mpp-charge'],
+          asset_contract: usdcAsset.asset_contract,
+          asset: usdcAsset.asset,
+        },
+        {
+          modes: ['mpp-charge'],
+          asset_contract: xlmAsset.asset_contract,
+          asset: xlmAsset.asset,
+        },
+      ],
+    }
+
+    const reorderedModes: KikisAppManifest = {
+      ...original,
+      modes: ['mpp-charge', 'x402'],
+    }
+
+    const reorderedAssets: KikisAppManifest = {
+      ...original,
+      assets: [xlmAsset, usdcAsset],
+    }
+
+    const originalHex = manifestDigest(original).toString('hex')
+    assert.equal(originalHex, manifestDigest(reorderedObjectKeys).toString('hex'))
+    assert.notEqual(originalHex, manifestDigest(reorderedModes).toString('hex'))
+    assert.notEqual(originalHex, manifestDigest(reorderedAssets).toString('hex'))
+
+    const signed = signManifest(original, keypair.secret())
+    assert.throws(
+      () => verifyManifestSignature({ ...signed, modes: ['mpp-charge', 'x402'] }),
+      (err) => err instanceof KikisAppSignatureError,
+    )
+    assert.throws(
+      () => verifyManifestSignature({ ...signed, assets: [xlmAsset, usdcAsset] }),
+      (err) => err instanceof KikisAppSignatureError,
+    )
+  })
 })
 
 describe('verifyManifestSignature', () => {

@@ -46,3 +46,14 @@ test('verifyVaultContractWasm rejects a tampered Wasm hash from Soroban RPC', as
     (error: unknown) => error instanceof KikisAppSecurityError && /hash mismatch/.test(error.message),
   )
 })
+
+test('verifyVaultContractWasm rejects when no contract instance exists on Soroban RPC', async () => {
+  serverPrototype.getContractData = (async () =>
+    ({})) as unknown as typeof serverPrototype.getContractData
+
+  await assert.rejects(
+    verifyVaultContractWasm(CONTRACT, EXPECTED_HASH, { rpcUrl: 'http://localhost:8000' }),
+    (error: unknown) =>
+      error instanceof KikisAppSecurityError && /No contract instance found/.test(error.message),
+  )
+})

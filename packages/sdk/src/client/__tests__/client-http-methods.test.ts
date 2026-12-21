@@ -113,6 +113,37 @@ describe('prepareHttpRequestInit', () => {
     assert.equal(init.headers['X-User'], '123')
     assert.equal(init.headers['X-Preferred-Mode'], 'x402')
   })
+
+  test('skips body serialization for HEAD requests even with a cyclic object body', () => {
+    const cyclic: Record<string, unknown> = { prompt: 'hello' }
+    cyclic.self = cyclic
+
+    const init = prepareHttpRequestInit({
+      method: 'HEAD',
+      body: cyclic,
+    })
+
+    assert.equal(init.method, 'HEAD')
+    assert.equal('body' in init, false)
+    assert.equal(init.headers['Content-Type'], undefined)
+  })
+
+  test('throws a contextual error with cause when POST body serialization fails', () => {
+    const cyclic: Record<string, unknown> = { prompt: 'hello' }
+    cyclic.self = cyclic
+
+    assert.throws(
+      () =>
+        prepareHttpRequestInit({
+          method: 'POST',
+          body: cyclic,
+        }),
+      (err: unknown) =>
+        err instanceof Error &&
+        /HTTP requestOptions\.body/.test(err.message) &&
+        err.cause instanceof TypeError,
+    )
+  })
 })
 
 describe('client.pay() HTTP methods, headers, and request bodies', () => {
