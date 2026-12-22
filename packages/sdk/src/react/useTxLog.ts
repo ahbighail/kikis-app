@@ -17,6 +17,8 @@ export interface UseTxLogFilter {
   limit?: number
 }
 
+let nextSubscriptionId = 0
+
 /**
  * Subscribes to Supabase Realtime on the `tx_log` table. Returns a live array
  * of rows ordered newest-first. Requires <KikisAppProvider supabase={...}>.
@@ -57,8 +59,13 @@ export function useTxLog(filter?: UseTxLogFilter): TxLogRow[] {
     }
     fetchInitial()
 
+    const sessionKey = filter?.sessionId ?? 'all'
+    const modeKey = filter?.mode ?? 'all'
+    const limitKey = filter?.limit ?? 100
+    const subId = ++nextSubscriptionId
+
     const channel = supabase
-      .channel(`tx_log:${filter?.sessionId ?? 'all'}`)
+      .channel(`tx_log:${sessionKey}:${modeKey}:${limitKey}:${subId}`)
       .on(
         'postgres_changes',
         { event: 'INSERT', schema: 'public', table: 'tx_log' },
